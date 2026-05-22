@@ -43,6 +43,7 @@ private:
     lv_obj_t* toolbar = nullptr;
     lv_obj_t* settingsButton = nullptr;
     lv_obj_t* refreshButton = nullptr;
+    lv_obj_t* addButton = nullptr;
     lv_obj_t* contentContainer = nullptr;
 
     ViewMode mode = ViewMode::Sensors;
@@ -87,6 +88,11 @@ private:
     void buildToolbar();
     void showSensorsView();
     void showSettingsView();
+    /**
+     * Open the entity editor. Pass an index < editingSnapshot.size() to edit
+     * an existing entry; pass `static_cast<size_t>(-1)` to start with a
+     * blank form that gets appended to sensors.yaml on Save.
+     */
     void showEditEntityView(size_t index);
     void clearContent();
 
@@ -114,6 +120,7 @@ private:
     /* ── lvgl callbacks ──────────────────────────────────────────── */
     static void onSettingsButtonClicked(lv_event_t* e);
     static void onRefreshButtonClicked(lv_event_t* e);
+    static void onAddButtonClicked(lv_event_t* e);
     static void onSaveButtonClicked(lv_event_t* e);
     static void onBackButtonClicked(lv_event_t* e);
     static void onTextareaFocused(lv_event_t* e);
@@ -128,6 +135,7 @@ private:
     static void asyncShowSettingsView(void* arg);
     static void asyncSaveSettings(void* arg);
     static void asyncShowEditEntityView(void* arg);
+    static void asyncShowAddEntityView(void* arg);
     static void asyncSaveEntity(void* arg);
 };
 

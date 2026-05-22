@@ -169,15 +169,17 @@ card, the Development app, etc.) and re-open HA Client to reload it.
 
 ### Editing entries on the device
 
-Long-press any sensor tile on the dashboard to open the per-entity editor.
-The form lets you change the `entity`, `name`, `type` and `width`; when
-`type` is set to `progress` it also exposes `min`, `max` and `unit`. Tap
-**Save** to rewrite `sensors.yaml` and return to the dashboard, or **Back**
-to discard the changes. The dashboard is rebuilt from the saved file, so
-the new layout takes effect immediately without restarting the app. Note
-that the in-app save regenerates `sensors.yaml` from the parsed entries,
-so any hand-written comments between entries are lost — keep an off-device
-copy if you rely on them.
+Long-press any sensor tile on the dashboard to open the per-entity editor,
+or tap the **+** button on the toolbar to add a brand-new entry from a
+blank form. The form lets you change the `entity`, `name`, `type` and
+`width`; when `type` is set to `progress` it also exposes `min`, `max`
+and `unit`, and when set to `binary` it exposes `icon_on` and `icon_off`.
+Tap **Save** to rewrite `sensors.yaml` and return to the dashboard, or
+**Back** to discard the changes. The dashboard is rebuilt from the saved
+file, so the new layout takes effect immediately without restarting the
+app. Note that the in-app save regenerates `sensors.yaml` from the parsed
+entries, so any hand-written comments between entries are lost — keep an
+off-device copy if you rely on them.
 
 ### Binary sensors
 

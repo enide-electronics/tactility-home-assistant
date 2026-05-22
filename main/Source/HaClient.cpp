@@ -293,6 +293,7 @@ void HaClient::onHide(AppHandle context) {
     toolbar = nullptr;
     settingsButton = nullptr;
     refreshButton = nullptr;
+    addButton = nullptr;
     contentContainer = nullptr;
     sensorsList = nullptr;
     statusLabel = nullptr;
@@ -324,6 +325,7 @@ void HaClient::buildToolbar() {
     lv_obj_align(toolbar, LV_ALIGN_TOP_MID, 0, 0);
 
     refreshButton = tt_lvgl_toolbar_add_image_button_action(toolbar, LV_SYMBOL_REFRESH, onRefreshButtonClicked, this);
+    addButton = tt_lvgl_toolbar_add_image_button_action(toolbar, LV_SYMBOL_PLUS, onAddButtonClicked, this);
     settingsButton = tt_lvgl_toolbar_add_image_button_action(toolbar, LV_SYMBOL_SETTINGS, onSettingsButtonClicked, this);
 }
 
@@ -355,6 +357,7 @@ void HaClient::clearContent() {
 void HaClient::showSensorsView() {
     mode = ViewMode::Sensors;
     if (refreshButton) lv_obj_remove_flag(refreshButton, LV_OBJ_FLAG_HIDDEN);
+    if (addButton) lv_obj_remove_flag(addButton, LV_OBJ_FLAG_HIDDEN);
     if (settingsButton) lv_obj_remove_flag(settingsButton, LV_OBJ_FLAG_HIDDEN);
 
     clearContent();
@@ -570,6 +573,7 @@ void HaClient::showSettingsView() {
     mode = ViewMode::Settings;
     stopPollTask();
     if (refreshButton) lv_obj_add_flag(refreshButton, LV_OBJ_FLAG_HIDDEN);
+    if (addButton) lv_obj_add_flag(addButton, LV_OBJ_FLAG_HIDDEN);
     if (settingsButton) lv_obj_add_flag(settingsButton, LV_OBJ_FLAG_HIDDEN);
 
     clearContent();
@@ -721,9 +725,11 @@ void HaClient::onSaveSettings() {
 void HaClient::showEditEntityView(size_t index) {
     // Re-snapshot sensors.yaml every time the editor opens so we never write
     // a stale list back if the file was edited externally between the
-    // sensors view loading and the user long-pressing a tile.
+    // sensors view loading and the user long-pressing a tile (or hitting +
+    // on the toolbar).
     auto snapshot = SensorList::load(appHandle);
-    if (index >= snapshot.size()) {
+    const bool isNew = (index == static_cast<size_t>(-1));
+    if (!isNew && index >= snapshot.size()) {
         // Indexes can drift if the user removed an entry from sensors.yaml
         // out-of-band while the dashboard was showing the older list. Just
         // bail back to the dashboard rather than editing the wrong sensor.
@@ -734,6 +740,7 @@ void HaClient::showEditEntityView(size_t index) {
     mode = ViewMode::EditEntity;
     stopPollTask();
     if (refreshButton) lv_obj_add_flag(refreshButton, LV_OBJ_FLAG_HIDDEN);
+    if (addButton) lv_obj_add_flag(addButton, LV_OBJ_FLAG_HIDDEN);
     if (settingsButton) lv_obj_add_flag(settingsButton, LV_OBJ_FLAG_HIDDEN);
 
     editingSnapshot = std::move(snapshot);
@@ -744,11 +751,18 @@ void HaClient::showEditEntityView(size_t index) {
 }
 
 void HaClient::buildEditEntityView() {
-    if (editingIndex >= editingSnapshot.size()) return;
-    const SensorConfig& s = editingSnapshot[editingIndex];
+    // When `editingIndex == SIZE_MAX` we are creating a new entity, so use a
+    // default-constructed SensorConfig instead of indexing into the snapshot.
+    // Existing-entry edits stay strict about the bounds because an out-of-
+    // range index means showEditEntityView's drift check should have already
+    // bailed.
+    const bool isNew = (editingIndex == static_cast<size_t>(-1));
+    SensorConfig blank;
+    if (!isNew && editingIndex >= editingSnapshot.size()) return;
+    const SensorConfig& s = isNew ? blank : editingSnapshot[editingIndex];
 
     lv_obj_t* title = lv_label_create(contentContainer);
-    lv_label_set_text(title, "Edit Entity");
+    lv_label_set_text(title, isNew ? "Add Entity" : "Edit Entity");
     lv_obj_set_style_text_font(title, lv_font_get_default(), 0);
 
     auto addLabel = [&](const char* text) {
@@ -893,7 +907,8 @@ void HaClient::updateEditKindVisibility() {
 }
 
 void HaClient::onSaveEntity() {
-    if (editingIndex >= editingSnapshot.size()) return;
+    const bool isNew = (editingIndex == static_cast<size_t>(-1));
+    if (!isNew && editingIndex >= editingSnapshot.size()) return;
     if (!editEntityTextarea || !editNameTextarea || !editTypeDropdown
         || !editWidthTextarea) {
         return;
@@ -945,7 +960,7 @@ void HaClient::onSaveEntity() {
         widthPercent = w;
     }
 
-    SensorConfig updated = editingSnapshot[editingIndex];
+    SensorConfig updated = isNew ? SensorConfig{} : editingSnapshot[editingIndex];
     updated.entityId = entity;
     updated.name = name;
     updated.kind = kind;
@@ -970,7 +985,11 @@ void HaClient::onSaveEntity() {
         updated.iconOff = trim(lv_textarea_get_text(editIconOffTextarea));
     }
 
-    editingSnapshot[editingIndex] = updated;
+    if (isNew) {
+        editingSnapshot.push_back(updated);
+    } else {
+        editingSnapshot[editingIndex] = updated;
+    }
 
     if (!SensorList::save(appHandle, editingSnapshot)) {
         setStatusError("Failed to write sensors.yaml.");
@@ -1163,6 +1182,11 @@ void HaClient::asyncShowEditEntityView(void* arg) {
     self->showEditEntityView(idx);
 }
 
+void HaClient::asyncShowAddEntityView(void* arg) {
+    auto* self = static_cast<HaClient*>(arg);
+    if (self && self->root) self->showEditEntityView(static_cast<size_t>(-1));
+}
+
 void HaClient::asyncSaveEntity(void* arg) {
     auto* self = static_cast<HaClient*>(arg);
     if (self && self->root) self->onSaveEntity();
@@ -1181,6 +1205,11 @@ void HaClient::onRefreshButtonClicked(lv_event_t* e) {
     } else {
         self->refreshRequested.store(true);
     }
+}
+
+void HaClient::onAddButtonClicked(lv_event_t* e) {
+    auto* self = static_cast<HaClient*>(lv_event_get_user_data(e));
+    if (self) lv_async_call(asyncShowAddEntityView, self);
 }
 
 void HaClient::onSaveButtonClicked(lv_event_t* e) {
