@@ -36,11 +36,18 @@ private:
     void build();
     void updateKindVisibility();
     void onSave();
+    void onDelete();
+    void showDeleteConfirmation();
+    void dismissDeleteConfirmation();
 
     static void onSaveClicked(lv_event_t* e);
+    static void onDeleteClicked(lv_event_t* e);
+    static void onConfirmDeleteClicked(lv_event_t* e);
+    static void onConfirmCancelClicked(lv_event_t* e);
     static void onBackClicked(lv_event_t* e);
     static void onTypeChanged(lv_event_t* e);
     static void asyncSave(void* arg);
+    static void asyncDelete(void* arg);
 
     HaClient& owner;
     AppHandle appHandle;
@@ -61,6 +68,12 @@ private:
     lv_obj_t* iconOnTa = nullptr;
     lv_obj_t* iconOffTa = nullptr;
     lv_obj_t* statusLabel = nullptr;
+
+    // Modal "are you sure?" overlay shown when the user taps Delete on the
+    // form. Lives directly under `parent` (taken out of the flex flow via
+    // LV_OBJ_FLAG_FLOATING) so it covers the entire form. Reset to nullptr
+    // when not visible.
+    lv_obj_t* confirmOverlay = nullptr;
 };
 
 } // namespace haclient

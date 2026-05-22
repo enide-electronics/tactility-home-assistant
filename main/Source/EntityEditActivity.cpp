@@ -3,6 +3,8 @@
 #include "HaClient.h"
 #include "UiUtil.h"
 
+#include <tt_lvgl_keyboard.h>
+
 #include <cstdio>
 #include <cstdlib>
 
@@ -123,6 +125,18 @@ void EntityEditActivity::build() {
     lv_label_set_text(backLbl, LV_SYMBOL_LEFT " Back");
     lv_obj_add_event_cb(backBtn, onBackClicked, LV_EVENT_CLICKED, this);
 
+    // Delete only exists for an existing entry: there is nothing to delete
+    // for a brand-new entity that hasn't been written yet. The button is
+    // tinted red to make the destructive action stand out next to Back/Save.
+    if (!isNew) {
+        lv_obj_t* deleteBtn = lv_button_create(buttonRow);
+        lv_obj_set_style_bg_color(deleteBtn,
+            lv_palette_main(LV_PALETTE_RED), LV_PART_MAIN);
+        lv_obj_t* deleteLbl = lv_label_create(deleteBtn);
+        lv_label_set_text(deleteLbl, LV_SYMBOL_TRASH " Delete");
+        lv_obj_add_event_cb(deleteBtn, onDeleteClicked, LV_EVENT_CLICKED, this);
+    }
+
     lv_obj_t* saveBtn = lv_button_create(buttonRow);
     lv_obj_t* saveLbl = lv_label_create(saveBtn);
     lv_label_set_text(saveLbl, LV_SYMBOL_SAVE " Save");
@@ -134,6 +148,21 @@ void EntityEditActivity::build() {
     lv_label_set_text(statusLabel, "");
     lv_obj_set_style_text_color(statusLabel,
         lv_palette_main(LV_PALETTE_GREY), LV_PART_MAIN);
+
+    // Drop the user straight into the entity field so they can start typing
+    // immediately — both for "edit" (cursor on the existing value) and
+    // "add" (cursor in an empty box). Focusing via the default group also
+    // fires LV_EVENT_FOCUSED on the textarea, which our onTextareaFocused
+    // handler uses to pop up the on-screen keyboard when one is enabled.
+    if (entityTa) {
+        if (lv_group_t* group = lv_group_get_default()) {
+            lv_group_focus_obj(entityTa);
+        } else if (tt_lvgl_software_keyboard_is_enabled()) {
+            // No default group on this build, so manually invoke the
+            // keyboard against the textarea since the focus event won't fire.
+            tt_lvgl_software_keyboard_show(entityTa);
+        }
+    }
 }
 
 void EntityEditActivity::updateKindVisibility() {
@@ -227,11 +256,139 @@ void EntityEditActivity::onSave() {
     owner.navigateToSensors();
 }
 
+void EntityEditActivity::onDelete() {
+    // Defensive: Delete is only wired in for existing entries, but if the
+    // index is somehow out of range (e.g. drifted under us) just bail to
+    // the dashboard rather than corrupting the snapshot.
+    if (index == kNewIndex || index >= snapshot.size()) {
+        owner.navigateToSensors();
+        return;
+    }
+
+    snapshot.erase(snapshot.begin() + index);
+
+    if (!SensorList::save(appHandle, snapshot)) {
+        if (statusLabel) {
+            lv_label_set_text(statusLabel, "Failed to write sensors.yaml.");
+            lv_obj_set_style_text_color(statusLabel,
+                lv_palette_main(LV_PALETTE_RED), LV_PART_MAIN);
+        }
+        return;
+    }
+
+    owner.navigateToSensors();
+}
+
+void EntityEditActivity::showDeleteConfirmation() {
+    // If a previous overlay is somehow still around (shouldn't happen, but
+    // double-tap timing etc.), drop it before opening a fresh one so we
+    // never stack overlays on top of each other.
+    dismissDeleteConfirmation();
+    if (index == kNewIndex || index >= snapshot.size() || !parent) return;
+
+    const SensorConfig& s = snapshot[index];
+
+    // The overlay is a full-coverage clickable surface that dims the form
+    // behind it. FLOATING takes it out of the parent's flex flow so it
+    // sits at (0, 0) regardless of where the next flex slot would be.
+    // It catches taps (CLICKABLE) so the user can't accidentally hit a
+    // form widget through the dim layer.
+    confirmOverlay = lv_obj_create(parent);
+    lv_obj_add_flag(confirmOverlay, LV_OBJ_FLAG_FLOATING);
+    lv_obj_add_flag(confirmOverlay, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(confirmOverlay, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(confirmOverlay, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_pos(confirmOverlay, 0, 0);
+    lv_obj_set_style_bg_color(confirmOverlay, lv_color_black(), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(confirmOverlay, LV_OPA_60, LV_PART_MAIN);
+    lv_obj_set_style_border_width(confirmOverlay, 0, LV_STATE_DEFAULT);
+    lv_obj_set_style_radius(confirmOverlay, 0, LV_STATE_DEFAULT);
+    lv_obj_set_style_pad_all(confirmOverlay, 0, LV_STATE_DEFAULT);
+
+    // Centered card with title, message, and Cancel / Delete actions.
+    lv_obj_t* card = lv_obj_create(confirmOverlay);
+    lv_obj_set_width(card, LV_PCT(85));
+    lv_obj_set_height(card, LV_SIZE_CONTENT);
+    lv_obj_center(card);
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_all(card, 10, LV_STATE_DEFAULT);
+    lv_obj_set_style_pad_gap(card, 6, LV_STATE_DEFAULT);
+    lv_obj_set_style_radius(card, 8, LV_STATE_DEFAULT);
+    lv_obj_set_style_border_width(card, 1, LV_STATE_DEFAULT);
+    lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t* title = lv_label_create(card);
+    lv_label_set_text(title, "Delete entity?");
+    lv_obj_set_style_text_font(title, lv_font_get_default(), 0);
+
+    lv_obj_t* message = lv_label_create(card);
+    lv_label_set_long_mode(message, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(message, LV_PCT(100));
+    char buf[256];
+    std::snprintf(buf, sizeof(buf),
+        "Name: %s\nEntity: %s",
+        s.name.c_str(), s.entityId.c_str());
+    lv_label_set_text(message, buf);
+
+    lv_obj_t* buttonRow = lv_obj_create(card);
+    lv_obj_set_width(buttonRow, LV_PCT(100));
+    lv_obj_set_height(buttonRow, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(buttonRow, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(buttonRow,
+        LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_all(buttonRow, 0, LV_STATE_DEFAULT);
+    lv_obj_set_style_border_width(buttonRow, 0, LV_STATE_DEFAULT);
+    lv_obj_set_style_bg_opa(buttonRow, 0, LV_STATE_DEFAULT);
+    lv_obj_remove_flag(buttonRow, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t* cancelBtn = lv_button_create(buttonRow);
+    lv_obj_t* cancelLbl = lv_label_create(cancelBtn);
+    lv_label_set_text(cancelLbl, LV_SYMBOL_CLOSE " Cancel");
+    lv_obj_add_event_cb(cancelBtn, onConfirmCancelClicked, LV_EVENT_CLICKED, this);
+
+    lv_obj_t* deleteBtn = lv_button_create(buttonRow);
+    lv_obj_set_style_bg_color(deleteBtn,
+        lv_palette_main(LV_PALETTE_RED), LV_PART_MAIN);
+    lv_obj_t* deleteLbl = lv_label_create(deleteBtn);
+    lv_label_set_text(deleteLbl, LV_SYMBOL_TRASH " Delete");
+    lv_obj_add_event_cb(deleteBtn, onConfirmDeleteClicked, LV_EVENT_CLICKED, this);
+}
+
+void EntityEditActivity::dismissDeleteConfirmation() {
+    if (!confirmOverlay) return;
+    lv_obj_delete(confirmOverlay);
+    confirmOverlay = nullptr;
+}
+
 /* ── LVGL callbacks ─────────────────────────────────────────────────── */
 
 void EntityEditActivity::onSaveClicked(lv_event_t* e) {
     auto* self = static_cast<EntityEditActivity*>(lv_event_get_user_data(e));
     if (self) lv_async_call(asyncSave, self);
+}
+
+void EntityEditActivity::onDeleteClicked(lv_event_t* e) {
+    auto* self = static_cast<EntityEditActivity*>(lv_event_get_user_data(e));
+    // Show the modal confirmation instead of deleting straight away — this
+    // is the single guard against an accidental tap on the destructive
+    // button. The actual deletion still runs through asyncDelete once the
+    // user confirms.
+    if (self) self->showDeleteConfirmation();
+}
+
+void EntityEditActivity::onConfirmCancelClicked(lv_event_t* e) {
+    auto* self = static_cast<EntityEditActivity*>(lv_event_get_user_data(e));
+    if (self) self->dismissDeleteConfirmation();
+}
+
+void EntityEditActivity::onConfirmDeleteClicked(lv_event_t* e) {
+    auto* self = static_cast<EntityEditActivity*>(lv_event_get_user_data(e));
+    if (!self) return;
+    // Defer the actual delete so the modal's button can finish dispatching
+    // before we navigate away (which would destroy the button mid-event).
+    // The asyncDelete path itself reloads the sensors view, which cleans
+    // up the overlay as a side effect of clearing contentContainer.
+    lv_async_call(asyncDelete, self);
 }
 
 void EntityEditActivity::onBackClicked(lv_event_t* e) {
@@ -247,6 +404,11 @@ void EntityEditActivity::onTypeChanged(lv_event_t* e) {
 void EntityEditActivity::asyncSave(void* arg) {
     auto* self = static_cast<EntityEditActivity*>(arg);
     if (self) self->onSave();
+}
+
+void EntityEditActivity::asyncDelete(void* arg) {
+    auto* self = static_cast<EntityEditActivity*>(arg);
+    if (self) self->onDelete();
 }
 
 } // namespace haclient
