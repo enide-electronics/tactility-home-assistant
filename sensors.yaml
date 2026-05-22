@@ -1,0 +1,94 @@
+# Home Assistant sensors to display.
+#
+# Each entry needs an `entity` (the entity_id from Home Assistant).
+# `name` is optional and defaults to the entity id.
+# `type` is one of `text`, `progress`, or `binary`. Defaults to `text`.
+# `min`, `max` and `unit` only apply to progress sensors.
+#   Defaults are min=0, max=100, unit="%".
+# `icon_on` / `icon_off` only apply to binary sensors. They take Material
+#   Design Icons names (mdi:*); the closest LVGL FontAwesome glyph is used
+#   at runtime. See README.md for the list of recognised mdi:* names.
+# `width` is a percentage of the dashboard's content width (1..100, with
+#   an optional trailing "%"). Default is 100 for text/progress sensors
+#   and 33 for binary sensors. Sensors are laid out in a wrapping row,
+#   so two width:50 sensors sit side by side, three width:33 sensors fill
+#   a row, and any 100% sensor pushes the next one onto a new line.
+#
+# Binary sensors render as icon+name tiles. The icon turns yellow when
+# the entity is "on" (or "open" / "armed_*" / "detected" / etc.) and dark
+# grey otherwise.
+#
+# Copy this file onto the device at <user-data>/sensors.yaml. With Tactility's
+# default install, that path is:
+#     /data/user/app/one.tactility.haclient/sensors.yaml   (no SD card)
+#     /sdcard/user/app/one.tactility.haclient/sensors.yaml (with SD card)
+# Restart the HA Client app after editing to reload the file.
+
+- entity: sensor.home_calculated_instant_power
+  name: Home Consumption
+  type: progress
+  min: 0
+  max: 6900
+  unit: W
+  width: 50
+
+- entity: sensor.emeter_power
+  name: Grid Power
+  type: progress
+  min: 0
+  max: 6900
+  unit: W
+  width: 50
+
+- entity: sensor.growatt_pac1
+  name: Growatt Power
+  type: progress
+  min: 0
+  max: 5000
+  unit: W
+  width: 50
+
+- entity: sensor.gtn1200w_pac
+  name: Soyosource Power
+  type: progress
+  min: 0
+  max: 1200
+  unit: W
+  width: 50
+
+- entity: sensor.growatt_battery_soc
+  name: Battery SOC
+  type: progress
+  width: 50
+
+- entity: input_select.growatt_priority_picker
+  name: Growatt Priority
+  type: text
+  width: 50
+
+- entity: alarm_control_panel.cs575
+  name: Alarm
+  type: binary
+  icon_on: mdi:garage-door-open
+  icon_off: mdi:garage-door-closed
+  width: 33
+
+- entity: binary_sensor.porta_fa
+  name: Fa
+  type: binary
+  icon_on: mdi:garage-door-open
+  icon_off: mdi:garage-door-closed
+  width: 33
+
+- entity: binary_sensor.porta_bigodes
+  name: Bigodes
+  type: binary
+  icon_on: mdi:garage-door-open
+  icon_off: mdi:garage-door-closed
+  width: 33
+
+# - entity: switch.coffee_machine
+#  name: Coffee
+#  type: binary
+#  icon_on: mdi:power-on
+#  icon_off: mdi:power-off

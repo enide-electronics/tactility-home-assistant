@@ -1,0 +1,19 @@
+# Home Assistant connection settings.
+#
+# Edit this file with your Home Assistant base URL and a long-lived access
+# token (Profile -> Security in Home Assistant), then copy it onto the device
+# at <user-data>/settings.yaml. With Tactility's default install, that path is:
+#
+#     /data/user/app/one.tactility.haclient/settings.yaml   (no SD card)
+#     /sdcard/user/app/one.tactility.haclient/settings.yaml (with SD card)
+#
+# Restart the HA Client app after editing to pick up the new values.
+#
+# `url` can also be edited from the app's Settings screen (the change is
+# written back here, preserving every other line in this file). The `token`
+# line is read-only inside the app — manually typing a JWT on a 320x480
+# touchscreen with no camera is not a great experience, so it's kept
+# file-only on purpose.
+
+url: http://homeassistant.local:8123
+token: REPLACE_WITH_LONG_LIVED_ACCESS_TOKEN
