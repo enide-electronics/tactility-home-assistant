@@ -1,142 +1,103 @@
 #pragma once
 
-#include "Config.h"
-
 #include <TactilityCpp/App.h>
 
-#include <freertos/FreeRTOS.h>
-#include <freertos/task.h>
+#include <cstddef>
+#include <memory>
 
-#include <atomic>
 #include <lvgl.h>
 #include <tt_app.h>
-#include <vector>
 
 namespace haclient {
 
+class SensorsActivity;
+class SettingsActivity;
+class EntityEditActivity;
+
+/**
+ * Coordinator for the HA Client app. Owns the persistent UI scaffolding
+ * (toolbar + content container) and exactly one "activity" at a time. The
+ * activities (SensorsActivity, SettingsActivity, EntityEditActivity) own
+ * their own widgets and behaviour; HaClient is responsible for switching
+ * between them in response to toolbar buttons and activity callbacks.
+ *
+ * Navigation methods (navigateTo*) are safe to call from anywhere on the
+ * LVGL thread — including from event callbacks belonging to the activity
+ * about to be destroyed — because they always defer the actual switch via
+ * `lv_async_call`. This guarantees we never tear a widget down from inside
+ * one of its own callbacks.
+ */
 class HaClient final : public App {
 public:
+    HaClient();
+    // Defined in the .cpp (defaulted) so the std::unique_ptr members of
+    // forward-declared activity types can destruct against the complete
+    // type definitions. Non-virtual on purpose — the App base class doesn't
+    // declare a virtual destructor and the Tactility framework deletes us
+    // through the concrete HaClient* pointer (see destroyAppData<T>).
+    ~HaClient();
+
     void onShow(AppHandle context, lv_obj_t* parent) override;
     void onHide(AppHandle context) override;
+
+    /** Schedule a switch back to the sensor dashboard. */
+    void navigateToSensors();
+    /** Schedule a switch to the connection settings screen. */
+    void navigateToSettings();
+    /**
+     * Schedule a switch to the entity editor. Pass an index < the current
+     * sensors.yaml entry count to edit an existing entry, or
+     * `EntityEditActivity::kNewIndex` (== SIZE_MAX) to start a blank form
+     * that will be appended on Save.
+     */
+    void navigateToEntityEditor(size_t index);
 
 private:
     enum class ViewMode {
         Sensors,
         Settings,
-        EditEntity,
+        EntityEdit,
     };
 
-    /** UI rows, one per configured sensor. */
-    struct SensorRow {
-        SensorConfig config;
-        lv_obj_t* row = nullptr;          // container
-        lv_obj_t* nameLabel = nullptr;
-        lv_obj_t* valueLabel = nullptr;   // for text/progress kinds
-        lv_obj_t* bar = nullptr;          // only set when kind == Progress
-        lv_obj_t* iconLabel = nullptr;    // only set when kind == Binary
-    };
+    void buildToolbar();
+    void clearActivity();
+    void updateToolbarForMode();
+
+    void showSensorsNow();
+    void showSettingsNow();
+    void showEntityEditorNow(size_t index);
+
+    static void onRefreshButtonClicked(lv_event_t* e);
+    static void onAddButtonClicked(lv_event_t* e);
+    static void onSettingsButtonClicked(lv_event_t* e);
+
+    static void asyncShowSensorsView(void* arg);
+    static void asyncShowSettingsView(void* arg);
+    static void asyncShowEntityEditorView(void* arg);
 
     AppHandle appHandle = nullptr;
 
-    // Persistent UI scaffolding
     lv_obj_t* root = nullptr;
     lv_obj_t* toolbar = nullptr;
-    lv_obj_t* settingsButton = nullptr;
     lv_obj_t* refreshButton = nullptr;
     lv_obj_t* addButton = nullptr;
+    lv_obj_t* settingsButton = nullptr;
     lv_obj_t* contentContainer = nullptr;
 
     ViewMode mode = ViewMode::Sensors;
 
-    // Sensors view state
-    lv_obj_t* sensorsList = nullptr;
-    lv_obj_t* statusLabel = nullptr;
-    std::vector<SensorRow> rows;
+    // navigateToEntityEditor() stashes the requested index here so the
+    // deferred async trampoline can pick it up. Reset to SIZE_MAX after
+    // the trampoline consumes it so a stale request never re-fires.
+    size_t pendingEntityEditorIndex;
 
-    // Settings view state
-    lv_obj_t* urlTextarea = nullptr;
-    lv_obj_t* tokenTextarea = nullptr;
-    lv_obj_t* settingsStatusLabel = nullptr;
-
-    // Entity edit view state. `editingSnapshot` is the full sensor list as
-    // loaded from sensors.yaml when the editor opened — when the user hits
-    // Save we replace the entry at `editingIndex` and write the whole list
-    // back so unrelated entries round-trip unchanged.
-    std::vector<SensorConfig> editingSnapshot;
-    size_t editingIndex = static_cast<size_t>(-1);
-    size_t pendingEditIndex = static_cast<size_t>(-1);
-    lv_obj_t* editEntityTextarea = nullptr;
-    lv_obj_t* editNameTextarea = nullptr;
-    lv_obj_t* editTypeDropdown = nullptr;
-    lv_obj_t* editWidthTextarea = nullptr;
-    lv_obj_t* editProgressContainer = nullptr;
-    lv_obj_t* editMinTextarea = nullptr;
-    lv_obj_t* editMaxTextarea = nullptr;
-    lv_obj_t* editUnitTextarea = nullptr;
-    lv_obj_t* editBinaryContainer = nullptr;
-    lv_obj_t* editIconOnTextarea = nullptr;
-    lv_obj_t* editIconOffTextarea = nullptr;
-    lv_obj_t* editStatusLabel = nullptr;
-
-    // Worker task that polls Home Assistant
-    TaskHandle_t pollTask = nullptr;
-    std::atomic<bool> taskRunning {false};
-    std::atomic<bool> stopRequested {false};
-    std::atomic<bool> refreshRequested {false};
-
-    /* ── view management ─────────────────────────────────────────── */
-    void buildToolbar();
-    void showSensorsView();
-    void showSettingsView();
-    /**
-     * Open the entity editor. Pass an index < editingSnapshot.size() to edit
-     * an existing entry; pass `static_cast<size_t>(-1)` to start with a
-     * blank form that gets appended to sensors.yaml on Save.
-     */
-    void showEditEntityView(size_t index);
-    void clearContent();
-
-    /* ── sensors view ────────────────────────────────────────────── */
-    void buildSensorsView();
-    void rebuildSensorRows(const std::vector<SensorConfig>& sensors);
-    void setStatus(const char* text, lv_color_t color);
-
-    /* ── settings view ───────────────────────────────────────────── */
-    void buildSettingsView();
-    void onSaveSettings();
-
-    /* ── entity edit view ────────────────────────────────────────── */
-    void buildEditEntityView();
-    void updateEditKindVisibility();
-    void onSaveEntity();
-
-    /* ── polling task ────────────────────────────────────────────── */
-    void startPollTask();
-    void stopPollTask();
-    static void pollTaskTrampoline(void* arg);
-    void runPollLoop();
-    void applyReading(size_t index, bool ok, const std::string& display, int value);
-
-    /* ── lvgl callbacks ──────────────────────────────────────────── */
-    static void onSettingsButtonClicked(lv_event_t* e);
-    static void onRefreshButtonClicked(lv_event_t* e);
-    static void onAddButtonClicked(lv_event_t* e);
-    static void onSaveButtonClicked(lv_event_t* e);
-    static void onBackButtonClicked(lv_event_t* e);
-    static void onTextareaFocused(lv_event_t* e);
-    static void onSensorRowLongPressed(lv_event_t* e);
-    static void onEditSaveButtonClicked(lv_event_t* e);
-    static void onEditBackButtonClicked(lv_event_t* e);
-    static void onEditTypeChanged(lv_event_t* e);
-
-    // Deferred (lv_async_call) trampolines so we never destroy the widget
-    // currently dispatching an event from within its own callback.
-    static void asyncShowSensorsView(void* arg);
-    static void asyncShowSettingsView(void* arg);
-    static void asyncSaveSettings(void* arg);
-    static void asyncShowEditEntityView(void* arg);
-    static void asyncShowAddEntityView(void* arg);
-    static void asyncSaveEntity(void* arg);
+    // At most one of these is non-null at any time; the others stay reset.
+    // Activity destructors run before the parent container is cleaned, so
+    // they can stop background work (e.g. the poll task) while their
+    // LVGL widgets are still valid.
+    std::unique_ptr<SensorsActivity> sensorsActivity;
+    std::unique_ptr<SettingsActivity> settingsActivity;
+    std::unique_ptr<EntityEditActivity> entityEditActivity;
 };
 
 } // namespace haclient
