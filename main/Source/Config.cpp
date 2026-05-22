@@ -390,4 +390,75 @@ std::vector<SensorConfig> SensorList::load(AppHandle app) {
     return result;
 }
 
+bool SensorList::save(AppHandle app, const std::vector<SensorConfig>& sensors) {
+    if (!ensureDir(app)) return false;
+    std::string path = configPath(app);
+    if (path.empty()) return false;
+
+    FILE* f = std::fopen(path.c_str(), "w");
+    if (!f) {
+        ESP_LOGE(TAG, "fopen(%s, w) failed: %s", path.c_str(), std::strerror(errno));
+        return false;
+    }
+
+    // Header preserves the original DEFAULT_SENSORS_YAML preamble so a user
+    // who opens sensors.yaml after an in-app edit still gets the schema
+    // explanation. The body is regenerated from the SensorConfig vector,
+    // which loses any hand-written comments between entries — that's the
+    // documented trade-off for letting the device edit the file.
+    std::fputs(
+        "# Home Assistant sensors to display.\n"
+        "#\n"
+        "# This file is rewritten by the app whenever you save changes from\n"
+        "# the entity editor (long-press a sensor on screen). You can also\n"
+        "# edit it by hand; the schema is:\n"
+        "#   entity:   Home Assistant entity_id (required)\n"
+        "#   name:     human-readable label (defaults to entity)\n"
+        "#   type:     text | progress | binary  (default: text)\n"
+        "#   width:    tile width in percent, 1..100\n"
+        "#   min/max:  progress range (progress only, defaults 0..100)\n"
+        "#   unit:     value-label suffix (progress only)\n"
+        "#   icon_on / icon_off: mdi:* names (binary only)\n"
+        "\n",
+        f);
+
+    bool first = true;
+    for (const auto& s : sensors) {
+        if (s.entityId.empty()) continue;
+        if (!first) std::fputc('\n', f);
+        first = false;
+
+        std::fprintf(f, "- entity: %s\n", s.entityId.c_str());
+        if (!s.name.empty() && s.name != s.entityId) {
+            std::fprintf(f, "  name: %s\n", s.name.c_str());
+        }
+        const char* typeStr = "text";
+        if (s.kind == SensorKind::Progress) typeStr = "progress";
+        else if (s.kind == SensorKind::Binary) typeStr = "binary";
+        std::fprintf(f, "  type: %s\n", typeStr);
+
+        if (s.kind == SensorKind::Progress) {
+            std::fprintf(f, "  min: %d\n", s.min);
+            std::fprintf(f, "  max: %d\n", s.max);
+            if (!s.unit.empty()) {
+                std::fprintf(f, "  unit: %s\n", s.unit.c_str());
+            }
+        }
+        if (s.kind == SensorKind::Binary) {
+            if (!s.iconOn.empty()) {
+                std::fprintf(f, "  icon_on: %s\n", s.iconOn.c_str());
+            }
+            if (!s.iconOff.empty()) {
+                std::fprintf(f, "  icon_off: %s\n", s.iconOff.c_str());
+            }
+        }
+        if (s.widthPercent >= 1 && s.widthPercent <= 100) {
+            std::fprintf(f, "  width: %d\n", s.widthPercent);
+        }
+    }
+
+    std::fclose(f);
+    return true;
+}
+
 } // namespace haclient

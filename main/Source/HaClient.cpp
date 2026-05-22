@@ -300,6 +300,21 @@ void HaClient::onHide(AppHandle context) {
     urlTextarea = nullptr;
     tokenTextarea = nullptr;
     settingsStatusLabel = nullptr;
+    editingSnapshot.clear();
+    editingIndex = static_cast<size_t>(-1);
+    pendingEditIndex = static_cast<size_t>(-1);
+    editEntityTextarea = nullptr;
+    editNameTextarea = nullptr;
+    editTypeDropdown = nullptr;
+    editWidthTextarea = nullptr;
+    editProgressContainer = nullptr;
+    editMinTextarea = nullptr;
+    editMaxTextarea = nullptr;
+    editUnitTextarea = nullptr;
+    editBinaryContainer = nullptr;
+    editIconOnTextarea = nullptr;
+    editIconOffTextarea = nullptr;
+    editStatusLabel = nullptr;
 }
 
 /* ── toolbar ──────────────────────────────────────────────────────── */
@@ -321,6 +336,18 @@ void HaClient::clearContent() {
     urlTextarea = nullptr;
     tokenTextarea = nullptr;
     settingsStatusLabel = nullptr;
+    editEntityTextarea = nullptr;
+    editNameTextarea = nullptr;
+    editTypeDropdown = nullptr;
+    editWidthTextarea = nullptr;
+    editProgressContainer = nullptr;
+    editMinTextarea = nullptr;
+    editMaxTextarea = nullptr;
+    editUnitTextarea = nullptr;
+    editBinaryContainer = nullptr;
+    editIconOnTextarea = nullptr;
+    editIconOffTextarea = nullptr;
+    editStatusLabel = nullptr;
 }
 
 /* ── sensors view ─────────────────────────────────────────────────── */
@@ -388,6 +415,16 @@ void HaClient::rebuildSensorRows(const std::vector<SensorConfig>& sensors) {
         lv_obj_set_width(row.row, LV_PCT(widthPct));
         lv_obj_set_height(row.row, LV_SIZE_CONTENT);
         lv_obj_remove_flag(row.row, LV_OBJ_FLAG_SCROLLABLE);
+        // Long-press opens the per-entity editor. The row's index in the
+        // current `rows` vector is stashed (as +1, so 0 stays distinct from
+        // a missing user_data) and recovered in the callback to identify
+        // which entry to edit. We re-attach this on every rebuild so the
+        // mapping always matches the current vector layout.
+        lv_obj_add_flag(row.row, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_user_data(row.row,
+            reinterpret_cast<void*>(static_cast<uintptr_t>(rows.size()) + 1));
+        lv_obj_add_event_cb(row.row, onSensorRowLongPressed,
+            LV_EVENT_LONG_PRESSED, this);
 
         if (s.kind == SensorKind::Binary) {
             // Square-ish icon + name tile, stacked vertically, centred.
@@ -435,6 +472,14 @@ void HaClient::rebuildSensorRows(const std::vector<SensorConfig>& sensors) {
         lv_obj_set_style_border_width(topRow, 0, LV_STATE_DEFAULT);
         lv_obj_set_style_bg_opa(topRow, 0, LV_STATE_DEFAULT);
         lv_obj_remove_flag(topRow, LV_OBJ_FLAG_SCROLLABLE);
+        // topRow inherits CLICKABLE from lv_obj_create, which would make it
+        // the long-press target and steal the editor gesture from row.row.
+        // Disabling CLICKABLE lets the touch hit-test fall through to
+        // row.row, so lv_event_get_target() on the dispatched LONG_PRESSED
+        // returns the row container directly. (We avoid EVENT_BUBBLE +
+        // lv_event_get_current_target because the latter is not exported
+        // in the Tactility v0.7.0-dev runtime ELF symbol table.)
+        lv_obj_remove_flag(topRow, LV_OBJ_FLAG_CLICKABLE);
 
         row.nameLabel = lv_label_create(topRow);
         lv_label_set_long_mode(row.nameLabel, LV_LABEL_LONG_SCROLL);
@@ -454,6 +499,9 @@ void HaClient::rebuildSensorRows(const std::vector<SensorConfig>& sensors) {
             if (barMax <= barMin) barMax = barMin + 1; // guard against bad config
             lv_bar_set_range(row.bar, barMin, barMax);
             lv_bar_set_value(row.bar, barMin, LV_ANIM_OFF);
+            // Same rationale as topRow above: keep the bar non-clickable so
+            // the long-press hit-tests through to row.row.
+            lv_obj_remove_flag(row.bar, LV_OBJ_FLAG_CLICKABLE);
         }
 
         rows.push_back(row);
@@ -668,6 +716,270 @@ void HaClient::onSaveSettings() {
     showSensorsView();
 }
 
+/* ── entity edit view ─────────────────────────────────────────────── */
+
+void HaClient::showEditEntityView(size_t index) {
+    // Re-snapshot sensors.yaml every time the editor opens so we never write
+    // a stale list back if the file was edited externally between the
+    // sensors view loading and the user long-pressing a tile.
+    auto snapshot = SensorList::load(appHandle);
+    if (index >= snapshot.size()) {
+        // Indexes can drift if the user removed an entry from sensors.yaml
+        // out-of-band while the dashboard was showing the older list. Just
+        // bail back to the dashboard rather than editing the wrong sensor.
+        showSensorsView();
+        return;
+    }
+
+    mode = ViewMode::EditEntity;
+    stopPollTask();
+    if (refreshButton) lv_obj_add_flag(refreshButton, LV_OBJ_FLAG_HIDDEN);
+    if (settingsButton) lv_obj_add_flag(settingsButton, LV_OBJ_FLAG_HIDDEN);
+
+    editingSnapshot = std::move(snapshot);
+    editingIndex = index;
+
+    clearContent();
+    buildEditEntityView();
+}
+
+void HaClient::buildEditEntityView() {
+    if (editingIndex >= editingSnapshot.size()) return;
+    const SensorConfig& s = editingSnapshot[editingIndex];
+
+    lv_obj_t* title = lv_label_create(contentContainer);
+    lv_label_set_text(title, "Edit Entity");
+    lv_obj_set_style_text_font(title, lv_font_get_default(), 0);
+
+    auto addLabel = [&](const char* text) {
+        lv_obj_t* l = lv_label_create(contentContainer);
+        lv_label_set_text(l, text);
+    };
+
+    auto addTextarea = [&](const std::string& value, const char* placeholder,
+                           const char* acceptedChars) {
+        lv_obj_t* ta = lv_textarea_create(contentContainer);
+        lv_textarea_set_one_line(ta, true);
+        if (placeholder) lv_textarea_set_placeholder_text(ta, placeholder);
+        if (acceptedChars) lv_textarea_set_accepted_chars(ta, acceptedChars);
+        if (!value.empty()) lv_textarea_set_text(ta, value.c_str());
+        lv_obj_set_width(ta, LV_PCT(100));
+        lv_obj_add_event_cb(ta, onTextareaFocused, LV_EVENT_FOCUSED, nullptr);
+        return ta;
+    };
+
+    addLabel("Entity");
+    editEntityTextarea = addTextarea(s.entityId, "sensor.example", nullptr);
+
+    addLabel("Name");
+    editNameTextarea = addTextarea(s.name, s.entityId.c_str(), nullptr);
+
+    addLabel("Type");
+    editTypeDropdown = lv_dropdown_create(contentContainer);
+    lv_dropdown_set_options(editTypeDropdown, "text\nprogress\nbinary");
+    uint32_t typeIdx = 0;
+    if (s.kind == SensorKind::Progress) typeIdx = 1;
+    else if (s.kind == SensorKind::Binary) typeIdx = 2;
+    lv_dropdown_set_selected(editTypeDropdown, typeIdx);
+    lv_obj_set_width(editTypeDropdown, LV_PCT(100));
+    lv_obj_add_event_cb(editTypeDropdown, onEditTypeChanged,
+        LV_EVENT_VALUE_CHANGED, this);
+
+    addLabel("Width (1..100)");
+    char widthBuf[8];
+    if (s.widthPercent >= 1 && s.widthPercent <= 100) {
+        std::snprintf(widthBuf, sizeof(widthBuf), "%d", s.widthPercent);
+    } else {
+        widthBuf[0] = '\0';
+    }
+    editWidthTextarea = addTextarea(widthBuf, "default", "0123456789");
+
+    // Kind-specific fields live in sub-containers so each block can be
+    // hidden/shown with a single flag toggle when the user flips the type
+    // dropdown. Both containers are siblings of the always-visible fields
+    // so layout/scroll order stays predictable regardless of which kind is
+    // currently selected.
+    auto makeSubContainer = [&]() {
+        lv_obj_t* c = lv_obj_create(contentContainer);
+        lv_obj_set_width(c, LV_PCT(100));
+        lv_obj_set_height(c, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_pad_all(c, 0, LV_STATE_DEFAULT);
+        lv_obj_set_style_pad_gap(c, 4, LV_STATE_DEFAULT);
+        lv_obj_set_style_border_width(c, 0, LV_STATE_DEFAULT);
+        lv_obj_set_style_bg_opa(c, 0, LV_STATE_DEFAULT);
+        lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
+        return c;
+    };
+    auto addSubLabel = [&](lv_obj_t* parent, const char* text) {
+        lv_obj_t* l = lv_label_create(parent);
+        lv_label_set_text(l, text);
+    };
+    auto addSubTextarea = [&](lv_obj_t* parent, const std::string& value,
+                              const char* placeholder, const char* acceptedChars) {
+        lv_obj_t* ta = lv_textarea_create(parent);
+        lv_textarea_set_one_line(ta, true);
+        if (placeholder) lv_textarea_set_placeholder_text(ta, placeholder);
+        if (acceptedChars) lv_textarea_set_accepted_chars(ta, acceptedChars);
+        if (!value.empty()) lv_textarea_set_text(ta, value.c_str());
+        lv_obj_set_width(ta, LV_PCT(100));
+        lv_obj_add_event_cb(ta, onTextareaFocused, LV_EVENT_FOCUSED, nullptr);
+        return ta;
+    };
+
+    editProgressContainer = makeSubContainer();
+    char minBuf[16];
+    std::snprintf(minBuf, sizeof(minBuf), "%d", s.min);
+    char maxBuf[16];
+    std::snprintf(maxBuf, sizeof(maxBuf), "%d", s.max);
+
+    addSubLabel(editProgressContainer, "Min");
+    editMinTextarea = addSubTextarea(editProgressContainer, minBuf, "0", "0123456789-");
+    addSubLabel(editProgressContainer, "Max");
+    editMaxTextarea = addSubTextarea(editProgressContainer, maxBuf, "100", "0123456789-");
+    addSubLabel(editProgressContainer, "Unit");
+    editUnitTextarea = addSubTextarea(editProgressContainer, s.unit, "%", nullptr);
+
+    editBinaryContainer = makeSubContainer();
+    addSubLabel(editBinaryContainer, "Icon On (mdi:*)");
+    editIconOnTextarea = addSubTextarea(editBinaryContainer, s.iconOn,
+        "mdi:lightbulb-on", nullptr);
+    addSubLabel(editBinaryContainer, "Icon Off (mdi:*)");
+    editIconOffTextarea = addSubTextarea(editBinaryContainer, s.iconOff,
+        "mdi:lightbulb", nullptr);
+
+    updateEditKindVisibility();
+
+    lv_obj_t* buttonRow = lv_obj_create(contentContainer);
+    lv_obj_set_width(buttonRow, LV_PCT(100));
+    lv_obj_set_height(buttonRow, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(buttonRow, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(buttonRow, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_all(buttonRow, 0, LV_STATE_DEFAULT);
+    lv_obj_set_style_border_width(buttonRow, 0, LV_STATE_DEFAULT);
+    lv_obj_set_style_bg_opa(buttonRow, 0, LV_STATE_DEFAULT);
+
+    lv_obj_t* backBtn = lv_button_create(buttonRow);
+    lv_obj_t* backLbl = lv_label_create(backBtn);
+    lv_label_set_text(backLbl, LV_SYMBOL_LEFT " Back");
+    lv_obj_add_event_cb(backBtn, onEditBackButtonClicked, LV_EVENT_CLICKED, this);
+
+    lv_obj_t* saveBtn = lv_button_create(buttonRow);
+    lv_obj_t* saveLbl = lv_label_create(saveBtn);
+    lv_label_set_text(saveLbl, LV_SYMBOL_SAVE " Save");
+    lv_obj_add_event_cb(saveBtn, onEditSaveButtonClicked, LV_EVENT_CLICKED, this);
+
+    editStatusLabel = lv_label_create(contentContainer);
+    lv_label_set_long_mode(editStatusLabel, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(editStatusLabel, LV_PCT(100));
+    lv_label_set_text(editStatusLabel, "");
+    lv_obj_set_style_text_color(editStatusLabel,
+        lv_palette_main(LV_PALETTE_GREY), LV_PART_MAIN);
+}
+
+void HaClient::updateEditKindVisibility() {
+    if (!editTypeDropdown) return;
+    const uint32_t sel = lv_dropdown_get_selected(editTypeDropdown);
+    // Dropdown option order is text(0), progress(1), binary(2).
+    const bool isProgress = (sel == 1);
+    const bool isBinary = (sel == 2);
+    auto setHidden = [](lv_obj_t* obj, bool hidden) {
+        if (!obj) return;
+        if (hidden) lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_remove_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    };
+    setHidden(editProgressContainer, !isProgress);
+    setHidden(editBinaryContainer, !isBinary);
+}
+
+void HaClient::onSaveEntity() {
+    if (editingIndex >= editingSnapshot.size()) return;
+    if (!editEntityTextarea || !editNameTextarea || !editTypeDropdown
+        || !editWidthTextarea) {
+        return;
+    }
+
+    auto trim = [](std::string s) {
+        size_t start = 0;
+        while (start < s.size() && (s[start] == ' ' || s[start] == '\t'
+                                    || s[start] == '\n' || s[start] == '\r')) {
+            start++;
+        }
+        size_t end = s.size();
+        while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\t'
+                               || s[end - 1] == '\n' || s[end - 1] == '\r')) {
+            end--;
+        }
+        return s.substr(start, end - start);
+    };
+
+    auto setStatusError = [&](const char* text) {
+        if (!editStatusLabel) return;
+        lv_label_set_text(editStatusLabel, text);
+        lv_obj_set_style_text_color(editStatusLabel,
+            lv_palette_main(LV_PALETTE_RED), LV_PART_MAIN);
+    };
+
+    std::string entity = trim(lv_textarea_get_text(editEntityTextarea));
+    if (entity.empty()) {
+        setStatusError("Entity is required.");
+        return;
+    }
+
+    std::string name = trim(lv_textarea_get_text(editNameTextarea));
+    if (name.empty()) name = entity;
+
+    const uint32_t typeSel = lv_dropdown_get_selected(editTypeDropdown);
+    SensorKind kind = SensorKind::Text;
+    if (typeSel == 1) kind = SensorKind::Progress;
+    else if (typeSel == 2) kind = SensorKind::Binary;
+
+    int widthPercent = 0;
+    std::string widthStr = trim(lv_textarea_get_text(editWidthTextarea));
+    if (!widthStr.empty()) {
+        int w = std::atoi(widthStr.c_str());
+        if (w < 1 || w > 100) {
+            setStatusError("Width must be between 1 and 100.");
+            return;
+        }
+        widthPercent = w;
+    }
+
+    SensorConfig updated = editingSnapshot[editingIndex];
+    updated.entityId = entity;
+    updated.name = name;
+    updated.kind = kind;
+    updated.widthPercent = widthPercent;
+
+    if (kind == SensorKind::Progress) {
+        if (!editMinTextarea || !editMaxTextarea || !editUnitTextarea) return;
+        std::string minStr = trim(lv_textarea_get_text(editMinTextarea));
+        std::string maxStr = trim(lv_textarea_get_text(editMaxTextarea));
+        int minV = minStr.empty() ? 0 : std::atoi(minStr.c_str());
+        int maxV = maxStr.empty() ? 100 : std::atoi(maxStr.c_str());
+        if (maxV <= minV) {
+            setStatusError("Max must be greater than Min.");
+            return;
+        }
+        updated.min = minV;
+        updated.max = maxV;
+        updated.unit = trim(lv_textarea_get_text(editUnitTextarea));
+    } else if (kind == SensorKind::Binary) {
+        if (!editIconOnTextarea || !editIconOffTextarea) return;
+        updated.iconOn = trim(lv_textarea_get_text(editIconOnTextarea));
+        updated.iconOff = trim(lv_textarea_get_text(editIconOffTextarea));
+    }
+
+    editingSnapshot[editingIndex] = updated;
+
+    if (!SensorList::save(appHandle, editingSnapshot)) {
+        setStatusError("Failed to write sensors.yaml.");
+        return;
+    }
+
+    showSensorsView();
+}
+
 /* ── polling task ─────────────────────────────────────────────────── */
 
 void HaClient::startPollTask() {
@@ -842,6 +1154,20 @@ void HaClient::asyncSaveSettings(void* arg) {
     if (self && self->root) self->onSaveSettings();
 }
 
+void HaClient::asyncShowEditEntityView(void* arg) {
+    auto* self = static_cast<HaClient*>(arg);
+    if (!self || !self->root) return;
+    size_t idx = self->pendingEditIndex;
+    self->pendingEditIndex = static_cast<size_t>(-1);
+    if (idx == static_cast<size_t>(-1)) return;
+    self->showEditEntityView(idx);
+}
+
+void HaClient::asyncSaveEntity(void* arg) {
+    auto* self = static_cast<HaClient*>(arg);
+    if (self && self->root) self->onSaveEntity();
+}
+
 void HaClient::onSettingsButtonClicked(lv_event_t* e) {
     auto* self = static_cast<HaClient*>(lv_event_get_user_data(e));
     if (self) lv_async_call(asyncShowSettingsView, self);
@@ -875,6 +1201,40 @@ void HaClient::onTextareaFocused(lv_event_t* e) {
     if (tt_lvgl_software_keyboard_is_enabled()) {
         tt_lvgl_software_keyboard_show(ta);
     }
+}
+
+void HaClient::onSensorRowLongPressed(lv_event_t* e) {
+    auto* self = static_cast<HaClient*>(lv_event_get_user_data(e));
+    // rebuildSensorRows() makes the inner widgets non-clickable so the
+    // long-press hit-tests directly to row.row — meaning lv_event_get_target
+    // returns the row container we registered the callback on. We use
+    // lv_event_get_target (not lv_event_get_current_target) because the
+    // latter is not exported by the Tactility v0.7.0-dev runtime ELF symbol
+    // table and would fail to load the app at startup.
+    auto* target = static_cast<lv_obj_t*>(lv_event_get_target(e));
+    if (!self || !target) return;
+    // We only want the editor on the dashboard; ignore stray long-press
+    // events if we somehow switched mode between press and dispatch.
+    if (self->mode != ViewMode::Sensors) return;
+    uintptr_t encoded = reinterpret_cast<uintptr_t>(lv_obj_get_user_data(target));
+    if (encoded == 0) return;
+    self->pendingEditIndex = static_cast<size_t>(encoded - 1);
+    lv_async_call(asyncShowEditEntityView, self);
+}
+
+void HaClient::onEditSaveButtonClicked(lv_event_t* e) {
+    auto* self = static_cast<HaClient*>(lv_event_get_user_data(e));
+    if (self) lv_async_call(asyncSaveEntity, self);
+}
+
+void HaClient::onEditBackButtonClicked(lv_event_t* e) {
+    auto* self = static_cast<HaClient*>(lv_event_get_user_data(e));
+    if (self) lv_async_call(asyncShowSensorsView, self);
+}
+
+void HaClient::onEditTypeChanged(lv_event_t* e) {
+    auto* self = static_cast<HaClient*>(lv_event_get_user_data(e));
+    if (self) self->updateEditKindVisibility();
 }
 
 } // namespace haclient

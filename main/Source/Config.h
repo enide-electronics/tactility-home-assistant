@@ -125,6 +125,15 @@ public:
 
     /** Parse the config file. Returns an empty list if the file is missing or malformed. */
     static std::vector<SensorConfig> load(AppHandle app);
+
+    /**
+     * Rewrite sensors.yaml with the given list. The file is regenerated from
+     * scratch so any free-form comments the user added by hand are lost; the
+     * in-app editor is expected to be the source of truth once the user
+     * starts editing entries from the device. Entries with an empty
+     * `entityId` are skipped. Returns false on I/O failure.
+     */
+    static bool save(AppHandle app, const std::vector<SensorConfig>& sensors);
 };
 
 } // namespace haclient

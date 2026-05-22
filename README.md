@@ -167,6 +167,18 @@ Rules:
 Edit the file via your usual mechanism for getting files onto the device (SD
 card, the Development app, etc.) and re-open HA Client to reload it.
 
+### Editing entries on the device
+
+Long-press any sensor tile on the dashboard to open the per-entity editor.
+The form lets you change the `entity`, `name`, `type` and `width`; when
+`type` is set to `progress` it also exposes `min`, `max` and `unit`. Tap
+**Save** to rewrite `sensors.yaml` and return to the dashboard, or **Back**
+to discard the changes. The dashboard is rebuilt from the saved file, so
+the new layout takes effect immediately without restarting the app. Note
+that the in-app save regenerates `sensors.yaml` from the parsed entries,
+so any hand-written comments between entries are lost — keep an off-device
+copy if you rely on them.
+
 ### Binary sensors
 
 Binary sensors are rendered as icon+name tiles. By default each tile takes
