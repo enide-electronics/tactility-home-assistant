@@ -78,8 +78,37 @@ public:
      */
     static bool setUrl(AppHandle app, const std::string& url);
 
+    /**
+     * Replace the `token:` value in settings.yaml, preserving every other
+     * line. Appends a new `token:` line if none was present. Returns false
+     * on I/O failure.
+     */
+    static bool setToken(AppHandle app, const std::string& token);
+
     /** True iff both url and token are non-empty. */
     static bool isConfigured(AppHandle app);
+
+    /**
+     * Default polling interval (in seconds) used when settings.yaml is
+     * missing the `update_interval` key or contains an out-of-range value.
+     * Two seconds gives a responsive dashboard without hammering Home
+     * Assistant for a handful of sensors.
+     */
+    static constexpr int kDefaultUpdateIntervalSeconds = 2;
+
+    /**
+     * Read the `update_interval:` value (in seconds) from settings.yaml.
+     * Returns `kDefaultUpdateIntervalSeconds` if the key is missing,
+     * unparseable, or outside the accepted 1..3600 range.
+     */
+    static int getUpdateIntervalSeconds(AppHandle app);
+
+    /**
+     * Replace (or append) the `update_interval:` value in settings.yaml.
+     * `seconds` must be in the 1..3600 range; out-of-range values are
+     * rejected without touching the file. Returns false on I/O failure.
+     */
+    static bool setUpdateIntervalSeconds(AppHandle app, int seconds);
 };
 
 /**

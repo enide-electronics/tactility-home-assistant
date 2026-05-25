@@ -67,6 +67,14 @@ private:
     std::atomic<bool> taskRunning {false};
     std::atomic<bool> stopRequested {false};
     std::atomic<bool> refreshRequested {false};
+
+    // Refresh period between polling cycles. Resolved once at construction
+    // from `Settings::getUpdateIntervalSeconds(appHandle)`; the user can
+    // change it from the Settings screen, which navigates back here and
+    // therefore constructs a fresh SensorsActivity that picks up the new
+    // value. Stored as ticks so the run-loop can pass it straight to
+    // vTaskDelay without re-converting on every iteration.
+    TickType_t pollIntervalTicks {0};
 };
 
 } // namespace haclient

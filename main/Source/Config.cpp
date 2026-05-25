@@ -29,11 +29,17 @@ constexpr const char* DEFAULT_SETTINGS_YAML =
     "# the device at <user-data>/settings.yaml. Restart the HA Client app\n"
     "# afterwards to pick up the new values.\n"
     "#\n"
-    "# `url` can also be edited from the app's Settings screen; the `token`\n"
-    "# line is read-only inside the app and must be edited via this file.\n"
+    "# All three fields (`url`, `token`, `update_interval`) can also be\n"
+    "# edited from the app's Settings screen. Tokens are long, so the\n"
+    "# easiest way to set one is to enable Tactility's USB storage mode\n"
+    "# and edit this file from your computer.\n"
+    "#\n"
+    "# `update_interval` is the dashboard refresh period in seconds\n"
+    "# (1..3600). Defaults to 2.\n"
     "\n"
     "url: http://homeassistant.local:8123\n"
-    "token: REPLACE_WITH_LONG_LIVED_ACCESS_TOKEN\n";
+    "token: REPLACE_WITH_LONG_LIVED_ACCESS_TOKEN\n"
+    "update_interval: 2\n";
 
 constexpr const char* DEFAULT_SENSORS_YAML =
     "# Home Assistant sensors to display.\n"
@@ -214,13 +220,18 @@ std::string Settings::getToken(AppHandle app) {
     return readSettingsValue(path, "token");
 }
 
-bool Settings::setUrl(AppHandle app, const std::string& url) {
-    if (!ensureDir(app)) return false;
-    std::string path = settingsPath(app);
-    if (path.empty()) return false;
+namespace {
 
-    // Snapshot the file as a list of raw lines so comments, blanks, and the
-    // token line round-trip unchanged.
+// Generic "replace one `key:` line in settings.yaml" routine. Reads the
+// file into a vector of raw lines so comments, blanks, and unrelated
+// settings round-trip unchanged, swaps the value on the line matching
+// `key`, and writes the file back. If no matching line exists, a fresh
+// `key: value` line is appended at the bottom (rather than prepended) so
+// existing files keep their original ordering and the new line is easy
+// to spot. Returns false on I/O failure.
+bool writeSettingValue(const std::string& path,
+                       const std::string& key,
+                       const std::string& value) {
     std::vector<std::string> lines;
     if (FILE* f = std::fopen(path.c_str(), "r"); f) {
         char buf[1024];
@@ -240,14 +251,14 @@ bool Settings::setUrl(AppHandle app, const std::string& url) {
         if (trimmed.empty() || trimmed[0] == '#') continue;
         size_t colon = trimmed.find(':');
         if (colon == std::string::npos) continue;
-        std::string key = trim(trimmed.substr(0, colon));
-        if (key != "url") continue;
-        line = std::string("url: ") + url;
+        std::string lineKey = trim(trimmed.substr(0, colon));
+        if (lineKey != key) continue;
+        line = key + ": " + value;
         found = true;
         break;
     }
     if (!found) {
-        lines.insert(lines.begin(), std::string("url: ") + url);
+        lines.push_back(key + ": " + value);
     }
 
     FILE* f = std::fopen(path.c_str(), "w");
@@ -261,6 +272,43 @@ bool Settings::setUrl(AppHandle app, const std::string& url) {
     }
     std::fclose(f);
     return true;
+}
+
+} // namespace
+
+bool Settings::setUrl(AppHandle app, const std::string& url) {
+    if (!ensureDir(app)) return false;
+    std::string path = settingsPath(app);
+    if (path.empty()) return false;
+    return writeSettingValue(path, "url", url);
+}
+
+bool Settings::setToken(AppHandle app, const std::string& token) {
+    if (!ensureDir(app)) return false;
+    std::string path = settingsPath(app);
+    if (path.empty()) return false;
+    return writeSettingValue(path, "token", token);
+}
+
+int Settings::getUpdateIntervalSeconds(AppHandle app) {
+    std::string path = settingsPath(app);
+    if (path.empty()) return kDefaultUpdateIntervalSeconds;
+    std::string raw = readSettingsValue(path, "update_interval");
+    if (raw.empty()) return kDefaultUpdateIntervalSeconds;
+    char* end = nullptr;
+    long v = std::strtol(raw.c_str(), &end, 10);
+    if (end == raw.c_str() || v < 1 || v > 3600) {
+        return kDefaultUpdateIntervalSeconds;
+    }
+    return static_cast<int>(v);
+}
+
+bool Settings::setUpdateIntervalSeconds(AppHandle app, int seconds) {
+    if (seconds < 1 || seconds > 3600) return false;
+    if (!ensureDir(app)) return false;
+    std::string path = settingsPath(app);
+    if (path.empty()) return false;
+    return writeSettingValue(path, "update_interval", std::to_string(seconds));
 }
 
 bool Settings::isConfigured(AppHandle app) {

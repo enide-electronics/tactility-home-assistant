@@ -17,8 +17,9 @@ that turns an ESP32-class device into a small Home Assistant sensor dashboard.
   the app's user data directory; no recompile required to change the dashboard.
 - Built‑in configuration screen for the Home Assistant URL and access token,
   stored persistently via Tactility's `Preferences`.
-- Background polling task refreshes every ten seconds without blocking the UI;
-  toolbar buttons let you force a refresh or reopen the settings screen.
+- Background polling task refreshes the dashboard on a configurable interval
+  (1..3600 seconds, default 2) without blocking the UI; toolbar buttons let
+  you force a refresh or reopen the settings screen.
 
 ## Layout
 
@@ -74,11 +75,13 @@ data directory. On first run the app writes a placeholder
 device's filesystem (USB Mass Storage mode is the easiest path — see
 [`UPLOAD.md`](./UPLOAD.md)).
 
-The token is read-only inside the app on purpose: pasting a JWT through an
-on-screen keyboard on a 320×480 touchscreen with no camera is impractical, so
-we side-step the problem by sourcing it from the file. The URL is editable in
-the in-app settings screen and saving rewrites only the `url:` line in
-`settings.yaml`, leaving comments and the `token:` line untouched.
+All three fields (URL, token, and update interval) are editable from the
+in-app settings screen, and saving rewrites the matching lines in
+`settings.yaml` while leaving comments and unrelated keys untouched. In
+practice, though, pasting a JWT through an on-screen keyboard on a 320×480
+touchscreen with no camera is painful, so the easiest way to set the token
+is to enable Tactility's USB storage mode and edit `settings.yaml` from your
+computer.
 
 Steps:
 
@@ -105,9 +108,11 @@ Steps:
 
 You can return to the settings screen at any time using the gear icon in the
 toolbar, and force an immediate refresh with the refresh icon. The settings
-screen is also where you change the URL — simply edit the field and tap
-**Save**; the change is written back to `settings.yaml` and picked up on the
-next polling cycle.
+screen is also where you change the URL, the token, and the **update
+interval** (in seconds, 1..3600; default 2) — edit the fields and tap
+**Save**. All three values are written back to `settings.yaml`. The new
+interval is picked up the next time the dashboard is opened (which happens
+automatically right after Save).
 
 ## Configuring sensors
 

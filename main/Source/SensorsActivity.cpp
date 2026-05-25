@@ -14,7 +14,9 @@ namespace haclient {
 
 namespace {
 
-constexpr TickType_t POLL_INTERVAL_TICKS = pdMS_TO_TICKS(10000);
+// Tick granularity of the sleep loop between polling cycles. Small enough
+// that stop/refresh requests get noticed within ~250 ms regardless of how
+// large the configured interval is.
 constexpr TickType_t POLL_SLICE_TICKS = pdMS_TO_TICKS(250);
 constexpr int LVGL_LOCK_TIMEOUT_TICKS = TT_LVGL_DEFAULT_LOCK_TIME;
 
@@ -43,6 +45,12 @@ int effectiveWidthPercent(const SensorConfig& s) {
 
 SensorsActivity::SensorsActivity(HaClient& owner_, AppHandle app, lv_obj_t* parent_)
     : owner(owner_), appHandle(app), parent(parent_) {
+    // Resolve the interval here (not lazily inside runPollLoop) so the
+    // settings.yaml file is read on the LVGL thread, before the poll
+    // task starts and starts contending for the LVGL lock for its own
+    // updates.
+    const int seconds = Settings::getUpdateIntervalSeconds(appHandle);
+    pollIntervalTicks = pdMS_TO_TICKS(seconds * 1000);
     buildView();
     startPollTask();
 }
@@ -413,7 +421,7 @@ void SensorsActivity::runPollLoop() {
         // Sleep, but wake early on stop or refresh requests.
         TickType_t waited = 0;
         refreshRequested.store(false);
-        while (waited < POLL_INTERVAL_TICKS
+        while (waited < pollIntervalTicks
                && !stopRequested.load()
                && !refreshRequested.load()) {
             vTaskDelay(POLL_SLICE_TICKS);

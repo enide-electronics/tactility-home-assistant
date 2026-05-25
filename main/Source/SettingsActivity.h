@@ -35,6 +35,7 @@ private:
     lv_obj_t* parent = nullptr;
 
     lv_obj_t* urlTextarea = nullptr;
+    lv_obj_t* intervalTextarea = nullptr;
     lv_obj_t* tokenTextarea = nullptr;
     lv_obj_t* statusLabel = nullptr;
 };

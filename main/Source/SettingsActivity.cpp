@@ -4,6 +4,9 @@
 #include "HaClient.h"
 #include "UiUtil.h"
 
+#include <cstdio>
+#include <cstdlib>
+
 namespace haclient {
 
 SettingsActivity::SettingsActivity(HaClient& owner_, AppHandle app, lv_obj_t* parent_)
@@ -29,28 +32,45 @@ void SettingsActivity::build() {
     lv_obj_set_width(urlTextarea, LV_PCT(100));
     lv_obj_add_event_cb(urlTextarea, onTextareaFocused, LV_EVENT_FOCUSED, nullptr);
 
-    lv_obj_t* tokenLabel = lv_label_create(parent);
-    lv_label_set_text(tokenLabel, "Long-lived access token (read-only)");
+    lv_obj_t* intervalLabel = lv_label_create(parent);
+    lv_label_set_text(intervalLabel, "Update interval (seconds, 1..3600)");
 
-    // The token is intentionally read-only in the UI: typing a JWT on a
-    // touchscreen with no camera is impractical, so we expect the user to
-    // pre-fill settings.yaml on the device's filesystem instead. Show the
-    // current value (masked) for confirmation but reject any keyboard input.
+    // The poll loop reads this on each SensorsActivity construction, so a
+    // newly-saved value takes effect as soon as the user navigates back to
+    // the dashboard (no app restart required). Digits-only accepted chars
+    // keep us from having to validate against random characters.
+    intervalTextarea = lv_textarea_create(parent);
+    lv_textarea_set_one_line(intervalTextarea, true);
+    lv_textarea_set_accepted_chars(intervalTextarea, "0123456789");
+    lv_textarea_set_placeholder_text(intervalTextarea, "2");
+    char intervalBuf[16];
+    std::snprintf(intervalBuf, sizeof(intervalBuf), "%d",
+                  Settings::getUpdateIntervalSeconds(appHandle));
+    lv_textarea_set_text(intervalTextarea, intervalBuf);
+    lv_obj_set_width(intervalTextarea, LV_PCT(100));
+    lv_obj_add_event_cb(intervalTextarea, onTextareaFocused, LV_EVENT_FOCUSED, nullptr);
+
+    lv_obj_t* tokenLabel = lv_label_create(parent);
+    lv_label_set_text(tokenLabel, "Long-lived access token");
+
+    // The token is editable for consistency with the other fields, but
+    // typing a JWT on a touchscreen is impractical — the hint below points
+    // users at the USB-storage workflow instead. Password mode keeps the
+    // value masked on screen.
     tokenTextarea = lv_textarea_create(parent);
     lv_textarea_set_one_line(tokenTextarea, true);
     lv_textarea_set_password_mode(tokenTextarea, true);
-    lv_textarea_set_placeholder_text(tokenTextarea, "(set in settings.yaml)");
+    lv_textarea_set_placeholder_text(tokenTextarea, "Paste your long-lived access token");
     if (!tokenValue.empty()) lv_textarea_set_text(tokenTextarea, tokenValue.c_str());
     lv_obj_set_width(tokenTextarea, LV_PCT(100));
-    lv_obj_add_state(tokenTextarea, LV_STATE_DISABLED);
-    // Note: deliberately no LV_EVENT_FOCUSED handler here, so the on-screen
-    // keyboard never appears for the token field.
+    lv_obj_add_event_cb(tokenTextarea, onTextareaFocused, LV_EVENT_FOCUSED, nullptr);
 
     lv_obj_t* tokenHint = lv_label_create(parent);
     lv_label_set_long_mode(tokenHint, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(tokenHint, LV_PCT(100));
     lv_label_set_text(tokenHint,
-        "Edit settings.yaml on the device to set or change the token.");
+        "Tokens are long — instead of typing here, enable Tactility's USB "
+        "storage and edit settings.yaml from your computer.");
     lv_obj_set_style_text_color(tokenHint,
         lv_palette_main(LV_PALETTE_GREY), LV_PART_MAIN);
 
@@ -84,13 +104,13 @@ void SettingsActivity::build() {
     lv_obj_set_width(statusLabel, LV_PCT(100));
     const char* statusText = nullptr;
     if (Settings::isConfigured(appHandle)) {
-        statusText = "Configured. Tap Save to update the URL or Back to return.";
+        statusText = "Configured. Tap Save to update settings or Back to return.";
     } else if (urlValue.empty() && tokenValue.empty()) {
-        statusText = "Enter your URL above and add a token via settings.yaml.";
+        statusText = "Enter your Home Assistant URL and access token above.";
     } else if (urlValue.empty()) {
         statusText = "Enter your Home Assistant URL above.";
     } else {
-        statusText = "Token is missing. Edit settings.yaml on the device.";
+        statusText = "Token is missing. Paste it above, or set it via USB storage.";
     }
     lv_label_set_text(statusLabel, statusText);
     lv_obj_set_style_text_color(statusLabel,
@@ -98,8 +118,12 @@ void SettingsActivity::build() {
 }
 
 void SettingsActivity::onSave() {
-    if (!urlTextarea) return;
+    if (!urlTextarea || !intervalTextarea || !tokenTextarea) return;
     std::string url = trim(lv_textarea_get_text(urlTextarea));
+    // Tokens are opaque blobs; trim only outer whitespace so a stray newline
+    // from a copy-paste doesn't break Authorization headers, but never touch
+    // the interior.
+    std::string token = trim(lv_textarea_get_text(tokenTextarea));
 
     auto setError = [&](const char* text, lv_color_t color) {
         if (!statusLabel) return;
@@ -112,8 +136,39 @@ void SettingsActivity::onSave() {
         return;
     }
 
+    // Validate the interval up-front so we never half-save (URL written but
+    // interval rejected). Empty input falls back to the documented default
+    // rather than erroring, matching how the file-level loader treats a
+    // missing `update_interval:` key.
+    std::string intervalStr = trim(lv_textarea_get_text(intervalTextarea));
+    int intervalSeconds = Settings::kDefaultUpdateIntervalSeconds;
+    if (!intervalStr.empty()) {
+        intervalSeconds = std::atoi(intervalStr.c_str());
+        if (intervalSeconds < 1 || intervalSeconds > 3600) {
+            setError("Update interval must be between 1 and 3600 seconds.",
+                     lv_palette_main(LV_PALETTE_RED));
+            return;
+        }
+    }
+
     if (!Settings::setUrl(appHandle, url)) {
         setError("Failed to write settings.yaml.",
+                 lv_palette_main(LV_PALETTE_RED));
+        return;
+    }
+
+    if (!Settings::setUpdateIntervalSeconds(appHandle, intervalSeconds)) {
+        setError("Saved URL, but failed to save update interval.",
+                 lv_palette_main(LV_PALETTE_RED));
+        return;
+    }
+
+    // Defensive guard against wiping the on-disk token: the textarea is
+    // prefilled with the existing token, so an empty field here means
+    // something went wrong (a future regression in build(), say) rather
+    // than a deliberate clear. Skip the write in that case.
+    if (!token.empty() && !Settings::setToken(appHandle, token)) {
+        setError("Saved URL and interval, but failed to save token.",
                  lv_palette_main(LV_PALETTE_RED));
         return;
     }
@@ -121,7 +176,7 @@ void SettingsActivity::onSave() {
     // Without a token there is nothing useful to poll, so stay on the
     // settings screen and tell the user how to fix it.
     if (Settings::getToken(appHandle).empty()) {
-        setError("URL saved. Token is still missing — edit settings.yaml on the device.",
+        setError("Saved. Token is still missing — paste it above or set it via USB storage.",
                  lv_palette_main(LV_PALETTE_ORANGE));
         return;
     }
